@@ -162,6 +162,15 @@ class PCOScheduler:
                 
                 # Map assignments to slots
                 plan_obj['slot_assignments'] = self._map_assignments_to_slots(assignments, service_type_id)
+                # Roles with more than one person, for visibility in
+                # data.json: {"Vocals": ["Alice", "Bob", "Carol"]}
+                _counts = {}
+                for _a in assignments:
+                    if _a.get('position_name') and _a.get('person_name'):
+                        _counts.setdefault(_a['position_name'], []).append(_a['person_name'])
+                plan_obj['duplicate_positions'] = {
+                    name: names for name, names in _counts.items() if len(names) > 1
+                }
                 # Photo link per slot, for the same mapped people only.
                 # slot_assignments stays a plain {slot: name} mapping so
                 # existing consumers are unaffected; slot_photos is additive.
@@ -272,31 +281,118 @@ class PCOScheduler:
             logging.info(f"Assignment sample: person='{sample.get('person_name')}', position='{sample.get('position_name')}', status='{sample.get('status')}'")
         return assignments
     
+    def _max_slot_number(self) -> int:
+        """Highest physical slot number in config, or 32 if unknown.
+
+        Used to bound duplicate spill-over: a duplicate vocalist can
+        only take a slot that actually exists as a mic slot.
+        """
+        try:
+            import config
+            slots = (config.config_tree or {}).get('slots') or []
+            numbers = [int(s.get('slot')) for s in slots
+                       if isinstance(s, dict) and str(s.get('slot')).isdigit()]
+            if numbers:
+                return max(numbers)
+        except Exception:
+            pass
+        return 32
+
+    def _configured_slot_numbers(self):
+        """Sorted physical slot numbers in config, or 1-6 if unknown."""
+        try:
+            import config
+            slots = (config.config_tree or {}).get('slots') or []
+            numbers = sorted({int(s.get('slot')) for s in slots
+                              if isinstance(s, dict) and str(s.get('slot')).isdigit()})
+            if numbers:
+                return numbers
+        except Exception:
+            pass
+        return list(range(1, 7))
+
     def _map_assignments_to_slots(self, assignments: List[Dict], service_type_id: str = None) -> Dict[int, str]:
         """
         Map assignments to slot numbers based on position names and configured mappings
         Returns dict of {slot_number: person_name}
+
+        Duplicate positions (e.g. three people scheduled as "Vocals")
+        are detected and enumerated instead of overwriting each other.
+        PCO has only one "Vocals" team position, so all three arrive
+        with the same position_name and the old code did
+        ``slot_assignments[slot] = person`` for each of them -- only
+        the last one survived.
+
+        For the 2nd, 3rd, ... person with the same (normalised)
+        position, in PCO response order:
+          1. an explicit mapping for the enumerated name wins, e.g. a
+             reuse rule / team position "Vocals 2" -> slot 6; and
+          2. otherwise the person spills to the next free slot after
+             the base slot (base+1, base+2, ...), skipping slots
+             already taken by another position, up to the highest
+             configured slot. If no free slot exists, that person is
+             logged and dropped -- there is no mic to put them on.
+        The same spill-over applies if a base slot is already taken
+        by a different position, so a mapping collision can never
+        silently overwrite a name.
         """
         slot_assignments = {}
-        
+
         logging.info(f"_map_assignments_to_slots: Processing {len(assignments)} assignments for service_type_id={service_type_id}")
-        
+
         # Get configured mappings for this service type
         configured_mappings = self._get_configured_mappings(service_type_id)
-        
+        max_slot = self._max_slot_number()
+        seen_counts = {}
+
         for assignment in assignments:
             position_name = assignment.get('position_name', '')
             person_name = assignment.get('person_name', '')
-            
+
             if not position_name or not person_name:
                 continue
-            
+
+            key = self._normalize_position_name(position_name)
+            occurrence = seen_counts.get(key, 0)
+            seen_counts[key] = occurrence + 1
+
             # Check if this position is mapped to a slot using service-type-specific mapping
             slot_number = self._get_slot_for_position_with_service_type(position_name, service_type_id, configured_mappings)
-            if slot_number:
-                slot_assignments[slot_number] = person_name
+            if not slot_number:
+                continue
+
+            if occurrence:
+                logging.info(
+                    f"Duplicate position '{position_name}': {person_name} is "
+                    f"#{occurrence + 1} for that role")
+                # 1. Explicit "Vocals 2" / "Vocals 3" mapping, if configured.
+                enumerated = f"{position_name} {occurrence + 1}"
+                explicit = self._get_slot_for_position_with_service_type(
+                    enumerated, service_type_id, configured_mappings)
+                if explicit:
+                    slot_number = explicit
+                    logging.info(f"Using explicit mapping '{enumerated}' -> slot {slot_number}")
+                else:
+                    # 2. Otherwise spill to base+k, skipping taken slots.
+                    slot_number = slot_number + occurrence
+
+            # Never overwrite a slot that is already taken: advance to
+            # the next free slot, or drop the person if there is none.
+            original_slot = slot_number
+            while slot_number in slot_assignments and slot_number <= max_slot:
+                slot_number += 1
+            if slot_number > max_slot:
+                logging.warning(
+                    f"Dropping {person_name} ({position_name} #{occurrence + 1}): "
+                    f"no free slot at or after {original_slot} (max slot {max_slot})")
+                continue
+
+            slot_assignments[slot_number] = person_name
+            if slot_number != original_slot:
+                logging.info(f"Mapped {person_name} ({position_name} #{occurrence + 1}) to slot {slot_number} (spilled from {original_slot})")
+            else:
                 logging.info(f"Mapped {person_name} ({position_name}) to slot {slot_number}")
-        
+
         logging.info(f"_map_assignments_to_slots: Final slot assignments: {slot_assignments}")
         return slot_assignments
     
@@ -562,8 +658,10 @@ class PCOScheduler:
         except Exception as _e:
             logging.error(f"apply_current_slot_assignments: override merge failed: {_e}")
         
-        # First, clear all slot names
-        for slot_num in range(1, 7):
+        # First, clear all slot names (all configured slots, not just
+        # 1-6, so a duplicate that spilled to a higher slot in one plan
+        # does not leave a stale name there in the next plan)
+        for slot_num in self._configured_slot_numbers():
             config_update_func(slot_num, '')
         
         # Then apply current assignments

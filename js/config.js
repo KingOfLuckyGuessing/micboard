@@ -409,6 +409,78 @@ function updateTeamDropdowns() {
   });
 }
 
+// Enumerated positions, e.g. "Vocals 2" .. "Vocals N".
+// PCO has only one "Vocals" team position, so the position dropdown
+// would otherwise offer it once and a slot row could never say which
+// vocalist it wants. The scheduler already understands an enumerated
+// reuse rule ("Vocals 2" -> slot, see pco_scheduler), so the dropdown
+// offers those names too. They are *not* real PCO positions and are
+// never written into the cached PCO structure -- they are expanded
+// here, at dropdown-population time only, and saveSlotMapping() below
+// resolves them back to the base position's id.
+// How many: one copy per mic slot in the editor (that is the hard
+// upper bound on how many people with one role can ever be placed),
+// capped at 8 so the list stays usable; at least 4, so "Vocals 4"
+// is always offered even if the editor has fewer rows loaded yet.
+function maxEnumeratedPositionNumber() {
+  const slotCount = document.querySelectorAll('#editor_holder .cfg-row').length;
+  if (slotCount > 0) return Math.min(Math.max(slotCount, 4), 8);
+  return 4;
+}
+
+function expandPositionsWithEnumerated(uniquePositions) {
+  const maxN = maxEnumeratedPositionNumber();
+  const expanded = [];
+  const seen = new Set();
+  const push = (position) => {
+    if (!seen.has(position.name)) {
+      seen.add(position.name);
+      expanded.push(position);
+    }
+  };
+  uniquePositions.forEach(position => {
+    push(position);
+    // "Vocals" -> "Vocals 2", "Vocals 3", ... . A position that already
+    // ends in a number ("Mic 1", or a real PCO "Vocals 2") is already
+    // enumerated in PCO itself, so it is not expanded further --
+    // otherwise "Vocals 2" would sprout a confusing "Vocals 2 2".
+    if (/ \d+$/.test(position.name)) return;
+    for (let n = 2; n <= maxN; n++) {
+      push({ name: `${position.name} ${n}`, id: position.id, base_name: position.name, enumerated: n });
+    }
+  });
+  return expanded;
+}
+
+// "Vocals 4" -> "Vocals"; "Mic 1 2" -> "Mic 1"; "Vocals" -> "Vocals".
+// Strips only the trailing " <number>", so a real name that already
+// ends in a number keeps its own number.
+function basePositionName(positionName) {
+  if (!positionName) return positionName;
+  const m = String(positionName).match(/^(.*) \d+$/);
+  return m ? m[1] : positionName;
+}
+
+function populatePositionDropdown(positionSelect, uniquePositions) {
+  const expanded = expandPositionsWithEnumerated(uniquePositions);
+  const currentValue = positionSelect.val();
+  // Keep an already-saved rule visible even if its number is beyond
+  // the current expansion (e.g. "Vocals 8" saved when more slots
+  // existed): otherwise loadExistingMappings() could not re-select it.
+  if (currentValue && !expanded.some(pos => pos.name === currentValue)) {
+    expanded.push({ name: currentValue, id: '', base_name: basePositionName(currentValue) });
+  }
+  positionSelect.prop('disabled', false).empty().append('<option value="">-- Select Position --</option>');
+  expanded.forEach(position => {
+    const option = $('<option>').val(position.name).text(position.name);
+    if (currentValue === position.name) {
+      option.prop('selected', true);
+    }
+    positionSelect.append(option);
+  });
+  return expanded;
+}
+
 function loadPositionsForTeamInSettings(teamName, positionSelect) {
   if (!selectedServiceTypes.length || !teamName) {
     positionSelect.prop('disabled', true).empty().append('<option value="">Select team first</option>');
@@ -449,19 +521,9 @@ function loadPositionsForTeamInSettings(teamName, positionSelect) {
         }
         
         console.log(`Loaded ${positions.length} positions for team "${teamName}" from cached structure, ${uniquePositions.length} unique:`, uniquePositions);
-        
-        const currentValue = positionSelect.val();
-        positionSelect.prop('disabled', false).empty().append('<option value="">-- Select Position --</option>');
-        
-        uniquePositions.forEach(position => {
-          const option = $('<option>').val(position.name).text(position.name);
-          if (currentValue === position.name) {
-            option.prop('selected', true);
-          }
-          positionSelect.append(option);
-        });
-        
-        console.log(`Populated position dropdown with ${positions.length} options for team "${teamName}"`);
+
+        const expanded = populatePositionDropdown(positionSelect, uniquePositions);
+        console.log(`Populated position dropdown with ${expanded.length} options for team "${teamName}" (including enumerated copies)`);
         return Promise.resolve();
       } else {
         // Fall back to API call
@@ -501,19 +563,9 @@ function loadPositionsFromAPI(teamName, positionSelect) {
       }
       
       console.log(`Deduplicated to ${uniquePositions.length} unique positions for team "${teamName}"`);
-      
-      const currentValue = positionSelect.val();
-      positionSelect.prop('disabled', false).empty().append('<option value="">-- Select Position --</option>');
-      
-      uniquePositions.forEach(position => {
-        const option = $('<option>').val(position.name).text(position.name);
-        if (currentValue === position.name) {
-          option.prop('selected', true);
-        }
-        positionSelect.append(option);
-      });
-      
-      console.log(`Populated position dropdown with ${uniquePositions.length} unique options for team "${teamName}"`);
+
+      const expanded = populatePositionDropdown(positionSelect, uniquePositions);
+      console.log(`Populated position dropdown with ${expanded.length} options for team "${teamName}" (including enumerated copies)`);
     })
     .catch(error => {
       console.error('Error loading positions:', error);
@@ -652,10 +704,25 @@ function saveSlotMapping(slotNum, teamName, positionName) {
         for (const team of serviceType.teams || []) {
           if (team.name === teamName) {
             teamId = team.id;
+            // Exact match first (a real PCO position could itself end
+            // in a number), then the base position for an enumerated
+            // name: "Vocals 4" is not a PCO position, it is the 4th
+            // person on "Vocals", so it reuses that position's id.
+            // The rule still stores position_name as "Vocals 4", which
+            // is what the scheduler matches against.
+            const baseName = basePositionName(positionName);
             for (const position of team.positions || []) {
               if (position.name === positionName) {
                 positionId = position.id;
                 break;
+              }
+            }
+            if (!positionId) {
+              for (const position of team.positions || []) {
+                if (position.name === baseName) {
+                  positionId = position.id;
+                  break;
+                }
               }
             }
             break;

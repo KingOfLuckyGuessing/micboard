@@ -332,6 +332,11 @@ class PCOScheduler:
              already taken by another position, up to the highest
              configured slot. If no free slot exists, that person is
              logged and dropped -- there is no mic to put them on.
+        An enumerated mapping also works on its own, with no plain
+        base rule: a slot row that picked only "Vocals 4" maps the
+        4th vocalist to that slot, and "Vocals 1" alone maps the
+        first vocalist. That is how the position dropdown in the
+        config editor is meant to be used.
         The same spill-over applies if a base slot is already taken
         by a different position, so a mapping collision can never
         silently overwrite a name.
@@ -356,25 +361,38 @@ class PCOScheduler:
             occurrence = seen_counts.get(key, 0)
             seen_counts[key] = occurrence + 1
 
-            # Check if this position is mapped to a slot using service-type-specific mapping
-            slot_number = self._get_slot_for_position_with_service_type(position_name, service_type_id, configured_mappings)
-            if not slot_number:
-                continue
+            # Base mapping, e.g. "Vocals" -> slot 3, and the enumerated
+            # mapping for this occurrence, e.g. "Vocals 4" for the 4th
+            # vocalist. Either may be the one the user actually set in
+            # the position dropdown -- they may have picked only
+            # "Vocals 4" for a slot, with no plain "Vocals" rule, or
+            # only "Vocals 1" for the first vocalist.
+            base_slot = self._get_slot_for_position_with_service_type(position_name, service_type_id, configured_mappings)
+            enumerated = f"{position_name} {occurrence + 1}"
+            enumerated_slot = None
+            if occurrence or not base_slot:
+                enumerated_slot = self._get_slot_for_position_with_service_type(
+                    enumerated, service_type_id, configured_mappings)
 
             if occurrence:
                 logging.info(
                     f"Duplicate position '{position_name}': {person_name} is "
                     f"#{occurrence + 1} for that role")
-                # 1. Explicit "Vocals 2" / "Vocals 3" mapping, if configured.
-                enumerated = f"{position_name} {occurrence + 1}"
-                explicit = self._get_slot_for_position_with_service_type(
-                    enumerated, service_type_id, configured_mappings)
-                if explicit:
-                    slot_number = explicit
+                # 1. Explicit "Vocals 2" / "Vocals 4" mapping, if configured.
+                if enumerated_slot:
+                    slot_number = enumerated_slot
                     logging.info(f"Using explicit mapping '{enumerated}' -> slot {slot_number}")
-                else:
+                elif base_slot:
                     # 2. Otherwise spill to base+k, skipping taken slots.
-                    slot_number = slot_number + occurrence
+                    slot_number = base_slot + occurrence
+                else:
+                    continue
+            else:
+                # First person: plain "Vocals" wins, "Vocals 1" is the
+                # fallback for a slot row that picked it explicitly.
+                slot_number = base_slot if base_slot is not None else enumerated_slot
+                if slot_number is None:
+                    continue
 
             # Never overwrite a slot that is already taken: advance to
             # the next free slot, or drop the person if there is none.

@@ -293,7 +293,7 @@ class PCOAuthHandler(web.RequestHandler):
                 return
             
             # Test API call to verify credentials
-            response = planning_center._make_pco_request(session, f"{planning_center.PCO_API_BASE}/service_types")
+            response = planning_center._make_pco_request(session, f"{planning_center.PCO_API_BASE}/service_types", {'per_page': 100})
             if not response:
                 self.set_status(400)
                 self.write('Failed to connect to PCO API')
@@ -685,7 +685,7 @@ class PCOTestPlansHandler(web.RequestHandler):
                 
                 # Get first service time
                 times_url = f"{planning_center.PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-                times_response = pco_debug.pco_get(session, times_url, caller='PCOTestPlansHandler.plan_times')
+                times_response = pco_debug.pco_get(session, times_url, params={'per_page': 100}, caller='PCOTestPlansHandler.plan_times')
                 times_response.raise_for_status()
                 times_data = times_response.json()
                 
@@ -1002,7 +1002,7 @@ class PCODebugHandler(web.RequestHandler):
             # First, get ALL service types to find NORTH GEORGIA REVIVAL
             session = planning_center.get_pco_session()
             if session:
-                all_service_types_response = pco_debug.pco_get(session, f"{planning_center.PCO_API_BASE}/service_types", caller='PCODebugHandler')
+                all_service_types_response = pco_debug.pco_get(session, f"{planning_center.PCO_API_BASE}/service_types", params={'per_page': 100}, caller='PCODebugHandler')
                 all_service_types_response.raise_for_status()
                 all_service_types_data = all_service_types_response.json()
                 
@@ -1034,7 +1034,7 @@ class PCODebugHandler(web.RequestHandler):
                     session = planning_center.get_pco_session()
                     if session:
                         url = f"{planning_center.PCO_API_BASE}/service_types/{service_type_id}/plans/{plan['id']}/team_members"
-                        params = {'include': 'person,team_position'}
+                        params = {'include': 'person,team_position', 'per_page': 100}
                         response = pco_debug.pco_get(session, url, params=params, caller='PCODebugHandler.team_members')
                         response.raise_for_status()
                         data = response.json()

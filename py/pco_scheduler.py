@@ -113,7 +113,7 @@ class PCOScheduler:
                 
                 # Get service times for this plan
                 times_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-                times_response = self._make_request(times_url)
+                times_response = self._make_request(times_url, {'per_page': 100})
                 if not times_response:
                     continue
                 
@@ -222,14 +222,25 @@ class PCOScheduler:
         """Fetch assignments using team_members endpoint with includes to get individual position names"""
         # Use team_members endpoint with includes to get individual position names
         url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/team_members"
-        params = {'include': 'person,team_position'}
-        response = self._make_request(url, params)
-        
-        if not response:
+        # per_page=100: PCO defaults to 25, and a plan routinely has
+        # more than 25 people on it. Follow links.next as well, so a
+        # plan with >100 members is still complete.
+        params = {'include': 'person,team_position', 'per_page': 100}
+        data_items, included_items, next_url, got_page = [], [], url, False
+        while next_url:
+            response = self._make_request(next_url, params)
+            if not response:
+                break
+            got_page = True
+            page = response.json()
+            data_items.extend(page.get('data', []))
+            included_items.extend(page.get('included', []))
+            next_url = (page.get('links') or {}).get('next')
+            params = None  # the next URL already carries its paging
+        if not got_page:
             logging.warning(f"No assignments found for plan {plan_id}")
             return []
-        
-        data = response.json()
+        data = {'data': data_items, 'included': included_items}
         assignments = []
         
         # Build lookup for included data

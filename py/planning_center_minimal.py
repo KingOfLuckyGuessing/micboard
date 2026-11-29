@@ -143,7 +143,7 @@ def get_service_types() -> List[Dict[str, Any]]:
         return []
     
     try:
-        response = _make_pco_request(session, f"{PCO_API_BASE}/service_types")
+        response = _make_pco_request(session, f"{PCO_API_BASE}/service_types", {'per_page': 100})
         if not response:
             return []
         data = response.json()
@@ -172,7 +172,7 @@ def get_teams(service_type_ids: List[str]) -> List[Dict[str, Any]]:
     for service_type_id in service_type_ids:
         try:
             url = f"{PCO_API_BASE}/service_types/{service_type_id}/teams"
-            response = _make_pco_request(session, url)
+            response = _make_pco_request(session, url, {'per_page': 100})
             if not response:
                 continue
             data = response.json()
@@ -202,7 +202,7 @@ def get_positions(service_type_ids: List[str], team_name: str) -> List[Dict[str,
         try:
             # First, get all teams for this service type to find the team ID
             teams_url = f"{PCO_API_BASE}/service_types/{service_type_id}/teams"
-            teams_response = _make_pco_request(session, teams_url)
+            teams_response = _make_pco_request(session, teams_url, {'per_page': 100})
             if not teams_response:
                 continue
             teams_data = teams_response.json()
@@ -219,7 +219,7 @@ def get_positions(service_type_ids: List[str], team_name: str) -> List[Dict[str,
             
             # Now get positions for this specific team
             positions_url = f"{PCO_API_BASE}/service_types/{service_type_id}/teams/{target_team_id}/team_positions"
-            response = _make_pco_request(session, positions_url)
+            response = _make_pco_request(session, positions_url, {'per_page': 100})
             if not response:
                 continue
             positions_data = response.json()

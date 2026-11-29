@@ -329,13 +329,9 @@ def preload_service_type_names(service_type_ids: List[str]) -> None:
         return
     
     try:
-        # Fetch all service types at once
-        response = _make_pco_request(session, f"{PCO_API_BASE}/service_types")
-        if not response:
-            return
-        
-        data = response.json()
-        for item in data.get('data', []):
+        # Fetch all service types at once (all pages, per_page=100 --
+        # the old single-page call silently missed types past #25)
+        for item in _fetch_all_pco_items(session, f"{PCO_API_BASE}/service_types"):
             service_type_id = item['id']
             if service_type_id in service_type_ids:
                 name = item['attributes'].get('name', f"Service {service_type_id}")
@@ -519,27 +515,21 @@ def _fetch_complete_plan_data(service_type_id: str, plan_id: str) -> Optional[Di
         plan_data = response.json()
         plan_info = plan_data.get('data', {})
         
-        # Get plan times
+        # Get plan times (all pages, per_page=100)
         times_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-        times_response = _make_pco_request(session, times_url)
-        service_times = []
-        if times_response:
-            times_data = times_response.json()
-            service_times = times_data.get('data', [])
+        service_times = _fetch_all_pco_items(session, times_url)
         
-        # Get plan people (assignments) - handle 404 gracefully
+        # Get plan people (assignments) - all pages, per_page=100;
+        # an empty result (incl. 404) is normal for plans without
+        # assigned people yet
         people_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_people"
-        assignments = []
         try:
-            people_response = _make_pco_request(session, people_url)
-            if people_response and people_response.status_code == 200:
-                people_data = people_response.json()
-                assignments = people_data.get('data', [])
-            else:
-                # 404 or other error - plan might not have assignments yet
+            assignments = _fetch_all_pco_items(session, people_url)
+            if not assignments:
                 logging.info(f"_fetch_complete_plan_data: No assignments found for plan {plan_id} (this is normal for plans without assigned people)")
         except Exception as e:
             logging.info(f"_fetch_complete_plan_data: Could not fetch assignments for plan {plan_id}: {e}")
+            assignments = []
         
         # Build complete plan data
         complete_plan = {
@@ -698,7 +688,7 @@ def build_multi_day_live_schedule(service_type_id: str, lead_time_hours: int, da
         for plan in plans:
             plan_id = plan['id']
             times_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-            times_response = _make_pco_request(session, times_url)
+            times_response = _make_pco_request(session, times_url, {'per_page': 100})
             if not times_response:
                 continue
             times_data = times_response.json()
@@ -729,7 +719,7 @@ def build_multi_day_live_schedule(service_type_id: str, lead_time_hours: int, da
             plan_date = plan['attributes']['dates']
 
             times_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-            times_response = _make_pco_request(session, times_url)
+            times_response = _make_pco_request(session, times_url, {'per_page': 100})
             if not times_response:
                 continue
             times_data = times_response.json()
@@ -1552,7 +1542,7 @@ def find_live_plan(service_type_id: str, lead_time_hours: int) -> Optional[Dict[
 
             # Get service times for this plan
             times_url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_times"
-            times_response = _make_pco_request(session, times_url)
+            times_response = _make_pco_request(session, times_url, {'per_page': 100})
             if not times_response:
                 continue
             times_data = times_response.json()
@@ -1683,7 +1673,7 @@ def _find_assignment(plan_id: str, service_type_id: str, slot_mapping: Dict[str,
             
             # Get assignments for this plan
             url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_people"
-            response = _make_pco_request(session, url)
+            response = _make_pco_request(session, url, {'per_page': 100})
             if not response:
                 logging.warning(f"_find_assignment: No response for plan_people API call for plan {plan_id}")
                 return None
@@ -1712,7 +1702,7 @@ def _find_assignment(plan_id: str, service_type_id: str, slot_mapping: Dict[str,
             
             # Try team_members endpoint first (includes team and position data)
             url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/team_members"
-            params = {'include': 'person,team_position'}
+            params = {'include': 'person,team_position', 'per_page': 100}
             response = _make_pco_request(session, url, params)
             
             if response:
@@ -1765,7 +1755,7 @@ def _find_assignment(plan_id: str, service_type_id: str, slot_mapping: Dict[str,
                 # Fallback to plan_people endpoint
                 logging.info(f"_find_assignment: team_members failed, trying plan_people...")
                 url = f"{PCO_API_BASE}/service_types/{service_type_id}/plans/{plan_id}/plan_people"
-                response = _make_pco_request(session, url)
+                response = _make_pco_request(session, url, {'per_page': 100})
                 if not response:
                     logging.warning(f"_find_assignment: No response for plan_people API call for plan {plan_id}")
                     return None
